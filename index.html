@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>大頭貼自動去背合成 Demo (v4)</title>
+  <title>大頭貼自動去背合成 Demo (v5)</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -70,11 +70,11 @@
 </head>
 <body>
   <div class="app">
-    <h1>📸 大頭貼去背合成 (v4 除錯版)</h1>
+    <h1>📸 大頭貼去背合成 (v5 路徑修復版)</h1>
     <div class="canvas-wrap">
       <canvas id="outputCanvas" width="1080" height="1080"></canvas>
     </div>
-    <div class="status" id="status">請先上傳照片（已啟用自動縮圖與錯誤診斷）</div>
+    <div class="status" id="status">請先上傳照片（已修正模型路徑與自動備援）</div>
 
     <label class="file-btn">
       選擇照片 / 拍照
@@ -108,6 +108,8 @@
   </div>
 
   <script type="module">
+    import { removeBackground } from 'https://esm.sh/@imgly/background-removal@1.5.5';
+
     const canvas = document.getElementById('outputCanvas');
     const ctx = canvas.getContext('2d');
     const statusEl = document.getElementById('status');
@@ -120,30 +122,8 @@
     let personImg = null;
     let currentBg = 'sunset';
     let currentFrame = 'none';
-    let removeBackgroundFn = null;
 
-    async function loadRemover() {
-      if (removeBackgroundFn) return removeBackgroundFn;
-      const candidates = [
-        'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/+esm',
-        'https://esm.sh/@imgly/background-removal@1.5.5'
-      ];
-      let lastErr = null;
-      for (const url of candidates) {
-        try {
-          const mod = await import(url);
-          if (typeof mod.removeBackground === 'function') {
-            removeBackgroundFn = mod.removeBackground;
-            return removeBackgroundFn;
-          }
-        } catch (e) {
-          lastErr = e;
-        }
-      }
-      throw lastErr || new Error('無法載入去背模組');
-    }
-
-    async function downscaleFile(file, maxSide = 1280) {
+    async function downscaleFile(file, maxSide = 1024) {
       const bitmap = await createImageBitmap(file);
       const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
       const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -224,28 +204,57 @@
       drawFrame();
     }
 
+    async function runRemoveBackground(blob) {
+      const configs = [
+        // 1. 預設官方 CDN 路由（不覆蓋 publicPath，改用較輕量的 quint8）
+        { model: 'isnet_quint8', device: 'cpu' },
+        // 2. 明確指定靜態 CDN 根目錄
+        {
+          publicPath: 'https://staticimgly.com/@imgly/background-removal-data/1.5.5/dist/',
+          model: 'isnet_quint8',
+          device: 'cpu'
+        },
+        // 3. 退回 fp16 + staticimgly
+        {
+          publicPath: 'https://staticimgly.com/@imgly/background-removal-data/1.5.5/dist/',
+          model: 'isnet_fp16',
+          device: 'cpu'
+        }
+      ];
+
+      let lastErr = null;
+      for (let i = 0; i < configs.length; i++) {
+        const cfg = configs[i];
+        try {
+          return await removeBackground(blob, {
+            ...cfg,
+            progress: (key, current, total) => {
+              if (total > 0) {
+                const pct = Math.round((current / total) * 100);
+                statusEl.textContent = `方案 ${i + 1} 處理中（${key}）：${pct}%`;
+              }
+            }
+          });
+        } catch (err) {
+          lastErr = err;
+          console.warn(`方案 ${i + 1} 失敗:`, err);
+        }
+      }
+      throw lastErr || new Error('所有去背模型路徑皆失敗');
+    }
+
     uploadInput.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
 
-      statusEl.textContent = '準備縮圖與載入去背引擎...';
+      statusEl.textContent = '準備縮圖與啟動去背...';
       uploadInput.disabled = true;
 
       try {
-        const removeBackground = await loadRemover();
-        const smallBlob = await downscaleFile(file, 1280);
+        const smallBlob = await downscaleFile(file, 1024);
+        const resultBlob = await runRemoveBackground(smallBlob);
 
-        const blob = await removeBackground(smallBlob, {
-          publicPath: 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/dist/',
-          progress: (key, current, total) => {
-            if (total > 0) {
-              const pct = Math.round((current / total) * 100);
-              statusEl.textContent = `處理中（${key}）：${pct}%`;
-            }
-          }
-        });
-
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(resultBlob);
         const img = new Image();
         img.onload = () => {
           personImg = img;
