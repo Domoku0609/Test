@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>大頭貼自動去背合成 Demo (高精度版)</title>
+  <title>大頭貼自動去背合成 Demo (v4)</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -59,28 +59,22 @@
     input[type="range"] { width: 100%; }
     .status {
       text-align: center;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       color: #94a3b8;
-      min-height: 24px;
+      min-height: 28px;
       margin-bottom: 10px;
       line-height: 1.4;
-    }
-    .note {
-      font-size: 0.78rem;
-      color: #64748b;
-      text-align: center;
-      margin-top: 8px;
-      line-height: 1.4;
+      word-break: break-word;
     }
   </style>
 </head>
 <body>
   <div class="app">
-    <h1>📸 大頭貼去背合成 (高精度版)</h1>
+    <h1>📸 大頭貼去背合成 (v4 除錯版)</h1>
     <div class="canvas-wrap">
       <canvas id="outputCanvas" width="1080" height="1080"></canvas>
     </div>
-    <div class="status" id="status">請先上傳照片（需透過 GitHub Pages 等 https:// 網址開啟）</div>
+    <div class="status" id="status">請先上傳照片（已啟用自動縮圖與錯誤診斷）</div>
 
     <label class="file-btn">
       選擇照片 / 拍照
@@ -111,14 +105,9 @@
     <div class="btn-row">
       <button id="downloadBtn" class="primary">下載合成圖片 (PNG)</button>
     </div>
-    <div class="note">
-      首次使用會下載高精度 AI 去背模型至瀏覽器快取，照片全程只在你的裝置上處理。
-    </div>
   </div>
 
   <script type="module">
-    import { removeBackground } from 'https://esm.sh/@imgly/background-removal@1.4.5';
-
     const canvas = document.getElementById('outputCanvas');
     const ctx = canvas.getContext('2d');
     const statusEl = document.getElementById('status');
@@ -131,6 +120,41 @@
     let personImg = null;
     let currentBg = 'sunset';
     let currentFrame = 'none';
+    let removeBackgroundFn = null;
+
+    async function loadRemover() {
+      if (removeBackgroundFn) return removeBackgroundFn;
+      const candidates = [
+        'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/+esm',
+        'https://esm.sh/@imgly/background-removal@1.5.5'
+      ];
+      let lastErr = null;
+      for (const url of candidates) {
+        try {
+          const mod = await import(url);
+          if (typeof mod.removeBackground === 'function') {
+            removeBackgroundFn = mod.removeBackground;
+            return removeBackgroundFn;
+          }
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error('無法載入去背模組');
+    }
+
+    async function downscaleFile(file, maxSide = 1280) {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      off.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      return await new Promise((resolve) => off.toBlob(resolve, 'image/jpeg', 0.92));
+    }
 
     function drawBackground() {
       const grad = ctx.createLinearGradient(0, 0, 1080, 1080);
@@ -204,15 +228,19 @@
       const file = e.target.files?.[0];
       if (!file) return;
 
-      statusEl.textContent = '高精度去背處理中（首次載入模型可能需要 10～20 秒）...';
+      statusEl.textContent = '準備縮圖與載入去背引擎...';
       uploadInput.disabled = true;
 
       try {
-        const blob = await removeBackground(file, {
+        const removeBackground = await loadRemover();
+        const smallBlob = await downscaleFile(file, 1280);
+
+        const blob = await removeBackground(smallBlob, {
+          publicPath: 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/dist/',
           progress: (key, current, total) => {
             if (total > 0) {
               const pct = Math.round((current / total) * 100);
-              statusEl.textContent = `下載/處理模型中：${pct}%`;
+              statusEl.textContent = `處理中（${key}）：${pct}%`;
             }
           }
         });
@@ -222,13 +250,14 @@
         img.onload = () => {
           personImg = img;
           render();
-          statusEl.textContent = '高精度去背完成！可調整大小、位置或切換背景';
+          statusEl.textContent = '去背完成！可調整大小、位置或切換背景';
           uploadInput.disabled = false;
         };
         img.src = url;
       } catch (err) {
         console.error(err);
-        statusEl.textContent = '去背失敗：請確認已上傳到 GitHub Pages（https://）且網路正常';
+        const msg = err && err.message ? err.message : String(err);
+        statusEl.textContent = `去背失敗：${msg}`;
         uploadInput.disabled = false;
       }
     });
